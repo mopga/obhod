@@ -1,0 +1,14 @@
+router.txt
+.private/
+__pycache__/
+*.tar.gz
+*.bak
+*.key
+.env
+podkop_codex_task.md
+dist/
+*.exe
+*.spec
+*.pem
+*.log
+.venv/

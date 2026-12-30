@@ -1,0 +1,29 @@
+#!/bin/sh
+# Called after Podkop emits its temporary config. Leave the input intact on error.
+set -eu
+umask 077
+dir=/tmp/obhod
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/config.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+# Only the audited proxy and local manual domain policies are supported.
+/usr/bin/obhod prepare
+jq -e '
+ select((.outbounds|map(.tag))==["direct-out","main-1-out","main-2-out","main-urltest-out","main-out"])
+ | ((.route.rules|length)-2) as $idx
+ | select($idx>=4 and .route.rules[$idx].outbound=="main-out" and .route.rules[$idx].rule_set!=null)
+ | select(all(.route.rules[4:$idx][]; (.action=="reject" or .outbound=="direct-out") and .rule_set!=null))
+ | select(all(.route.rule_set[]; ((.tag|startswith("main-")) and (.tag|endswith("-community-ruleset"))) or
+   (.type=="local" and (.tag|endswith("-user-domains-ruleset")))))
+ | [.route.rules[$idx].rule_set[] | select(endswith("-community-ruleset")|not)] as $manual
+ | select(($manual-["main-user-domains-ruleset"])==[])
+ | .inbounds += [range(1;3) as $i | {type:"socks",tag:("ob-"+($i|tostring)),listen:"127.0.0.1",listen_port:(14530+$i)}]
+ | .route.rule_set += [range(1;3) as $i | {tag:("learn-"+($i|tostring)),type:"local",format:"source",path:("/tmp/obhod/"+($i|tostring)+".json")}]
+ | .route.rules = ([range(1;3) as $i|{action:"route",inbound:("ob-"+($i|tostring)),outbound:("main-"+($i|tostring)+"-out")}] + .route.rules[:$idx]
+ + (if ($manual|length)>0 then [(.route.rules[$idx]|.rule_set=$manual)] else [] end)
+ + [range(1;3) as $i|{inbound:"tproxy-in",action:"route",rule_set:("learn-"+($i|tostring)),outbound:("main-"+($i|tostring)+"-out")}]
+ + .route.rules[$idx:])
+ | .dns.rules += [{action:"route",server:"fakeip-server",query_type:"A",rewrite_ttl:30,rule_set:["learn-1","learn-2"]}]
+' "$1" > "$tmp"
+sing-box check -c "$tmp" >/dev/null 2>&1
+mv "$tmp" "$1"
